@@ -7,9 +7,18 @@ Windows desktop and console prototype for everyday laptop use. Monitor first. No
 1. Extract the Windows x64 download and run **CPU-Temp-Control.exe** on the physical laptop. No Python, LibreHardwareMonitor app, web server, sensor logs or folder setup is required. Close the previous version first.
 2. Check the host name. You can keep Remote Desktop open while this app runs locally. Starting it inside the remote session would read the remote host. Automatic control and recovery are blocked there.
 3. Leave Camomile running for the first test. The app starts in monitoring mode. Click **Check settings**. A Camomile conflict alongside current CPU readings is expected. Verify readings before turning off your existing controller.
-4. If you see **Unavailable**, click **Sensor help**. Some Intel and AMD systems need the [official signed PawnIO driver](https://pawnio.eu/) and sufficient permissions. The app never installs a driver or requests elevation automatically. Ask your administrator on managed devices. Keep Windows security protections enabled. After setup click **Retry sensor**. Unsupported hardware stays unavailable.
+4. If CPU readings are missing and the app detects a supported CPU family with no PawnIO registration, it offers the bundled **PawnIO 2.2.0** installer once per launch. Choose **No** to skip, or **Yes** to open the installer. Use the signed edition with default security settings. Windows may ask for administrator approval. On a managed machine, consult your administrator first.
+5. Finish or cancel in the official setup window. The app checks for a live reading again and stays in monitoring mode. If you declined, **Install PawnIO** reopens the prompt when eligible. Click **Retry sensor** to check an externally installed driver. No automatic cooling is enabled by setup.
 
-The single unsigned executable includes a private .NET Framework 4.8 CPU reader and LibreHardwareMonitorLib 0.9.6. The reader runs only while the app needs it, communicates through private standard streams, and closes with the app. Windows must have .NET Framework 4.8 or later. A driver, if required, is a separate system component. [Component notices and source](THIRD-PARTY.md).
+## Optional driver
+
+The unmodified [official PawnIO installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0) is packaged inside the app. The app does not silently install, upgrade, remove or reconfigure a driver. Installation is system-wide and persists after closing the app. A temperature reading is not guaranteed on every model. Access may require administrator permissions.
+
+A working reading, registered driver or service, unsupported processor, unknown session, Remote Desktop, pending recovery or generic reader error suppresses automatic setup. If access is uncertain, the app skips setup. Check **Sensor help** and your administrator's policy. Do not disable Windows protections. The app never requests unrestricted mode.
+
+Builds check the pinned SHA-256, Authenticode status and publisher. The packaged startup test validates the embedded installer without executing it. Immediately before launch the app checks the installer hash again and rechecks the local session and registration. Windows handles elevation of the installer only.
+
+The single unsigned executable includes a private .NET Framework 4.8 CPU reader and LibreHardwareMonitorLib 0.9.6. The reader runs only while the app needs it, communicates through private standard streams, and closes with the app. Windows must have .NET Framework 4.8 or later. The optional PawnIO driver is a separate Windows component after installation. [Component notices and source](THIRD-PARTY.md).
 
 ## Desktop controls
 
@@ -23,7 +32,7 @@ The chart and statistics stay in memory. Do not run the console and desktop vers
 
 ## Build the desktop executable
 
-On 64-bit Windows with Python 3.12 including Tk, the .NET SDK and the .NET Framework 4.8 targeting pack, run the following from the repository folder in PowerShell. Close any running instance first. The script uses an isolated build environment, runs the tests, packages the app and checks that the window initializes in the packaged executable without touching the power plan.
+On 64-bit Windows with Python 3.12 including Tk, the .NET SDK and the .NET Framework 4.8 targeting pack, run the following from the repository folder in PowerShell. Close any running instance first. The script downloads the pinned official installer at build time, uses an isolated build environment, runs the tests, packages the app and checks that the window initializes in the packaged executable without touching the power plan.
 
 ~~~powershell
 .\build.ps1

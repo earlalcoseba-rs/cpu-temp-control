@@ -11,10 +11,19 @@ Invoke-Checked $python @("-m", "pip", "install", "pywin32==312", "pyinstaller==6
 Invoke-Checked "dotnet" @("build", "probe\CpuReader.csproj", "-c", "Release")
 $reader = "probe\bin\Release\net48"
 if (!(Test-Path "$reader\LibreHardwareMonitorLib.dll")) { throw "Missing hardware library" }
+$driver = Join-Path $PSScriptRoot "build\PawnIO_setup.exe"
+New-Item -ItemType Directory -Force -Path (Split-Path $driver) | Out-Null
+Invoke-WebRequest -Uri "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe" -OutFile $driver
+Invoke-Checked $python @("-c", "from pathlib import Path; from pawnio import verified; verified(Path('build/PawnIO_setup.exe'))")
+$signature = Get-AuthenticodeSignature -LiteralPath $driver
+if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch 'CN=namazso\.eu(,|$)') {
+    throw "Untrusted PawnIO installer: $($signature.Status) $($signature.SignerCertificate.Subject)"
+}
+Write-Host "Verified PawnIO 2.2.0 installer and publisher $($signature.SignerCertificate.Subject)"
 Invoke-Checked $python @("-m", "unittest", "discover", "-v")
 Invoke-Checked $python @("-m", "PyInstaller", "--clean", "--noconfirm", "--onefile", "--windowed",
     "--noupx", "--name", "CPU-Temp-Control", "--hidden-import", "win32timezone",
-    "--add-data", "$reader;probe", "--add-data", "THIRD-PARTY.md;.", "desktop.py")
+    "--add-data", "$driver;driver", "--add-data", "$reader;probe", "--add-data", "THIRD-PARTY.md;.", "desktop.py")
 $exe = Join-Path $PSScriptRoot "dist\CPU-Temp-Control.exe"
 $process = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -PassThru
 if (!$process.WaitForExit(60000)) {

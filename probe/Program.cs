@@ -27,19 +27,23 @@ internal static class Program
         foreach (IHardware cpu in computer.Hardware)
         {
             if (cpu.HardwareType != HardwareType.Cpu) continue;
+            string id = cpu.Identifier.ToString().ToLowerInvariant();
+            if (!id.StartsWith("/intelcpu/") && !id.StartsWith("/amdcpu/"))
+                return "UNSUPPORTED";
             cpu.Update();
             bool found = false;
             foreach (ISensor sensor in cpu.Sensors)
             {
                 if (sensor.SensorType != SensorType.Temperature || !Package(sensor.Name)) continue;
-                float value = sensor.Value.GetValueOrDefault();
+                if (!sensor.Value.HasValue) return "UNAVAILABLE";
+                float value = sensor.Value.Value;
                 if (!(value > 0 && value <= 125)) return "INVALID";
                 found = true;
                 hottest = Math.Max(hottest, value);
             }
             if (!found) return "UNAVAILABLE";
         }
-        return hottest > 0 ? hottest.ToString("R", CultureInfo.InvariantCulture) : "UNAVAILABLE";
+        return hottest > 0 ? hottest.ToString("R", CultureInfo.InvariantCulture) : "UNSUPPORTED";
     }
 
     private static string Missing()
@@ -80,7 +84,7 @@ internal static class Program
                 }
                 catch (Exception)
                 {
-                    Console.WriteLine(Missing());
+                    Console.WriteLine("ERROR");
                     return 2;
                 }
             }

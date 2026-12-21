@@ -9,10 +9,11 @@ import time
 import webbrowser
 import tkinter as tk
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+import pawnio
 from app import Session, acquire_instance, preflight
 from direct import DirectReader
 from sensors import Unavailable
@@ -30,6 +31,7 @@ class View:
     peak: float | None
     history: tuple
     checked: bool = False
+    offer_setup: bool = False
 
 
 class Controller:
@@ -124,6 +126,20 @@ class Controller:
                     self.peak, tuple(self.history), self.checked)
 
 
+def setup_available(view, sensor):
+    return (sensor.driver_missing and view.temp is None and not view.active
+            and not view.pending and pawnio.eligible())
+
+
+def setup_and_recheck(controller, sensor):
+    # No plan edits. Retry the sensor in a new process after setup, even on cancel.
+    outcome = pawnio.install_if_needed(sensor)
+    sensor.close()
+    view = controller.step('retry')
+    detail = 'CPU readings available. Monitoring only.' if view.temp is not None else view.detail
+    return replace(view, detail=f'{outcome} {detail}')
+
+
 def worker(home, commands, replies, closing):
     controller = None
     sensor = DirectReader()
@@ -138,7 +154,11 @@ def worker(home, commands, replies, closing):
         while not closing.is_set():
             if command[0] == 'retry':
                 sensor.close()
-            view = controller.step(*command)
+            if command[0] == 'install' and setup_available(view, sensor):
+                view = setup_and_recheck(controller, sensor)
+            else:
+                view = controller.step(*command)
+            view = replace(view, offer_setup=setup_available(view, sensor))
             replies.put((command[0], view))
             try:
                 command = commands.get(timeout=3)
@@ -170,6 +190,7 @@ class Window:
     def __init__(self, root, commands, replies, closing):
         self.root, self.commands, self.replies, self.closing = root, commands, replies, closing
         self.view = None
+        self.prompted = False
         self.busy = False
         root.title('CPU Temp Control')
         root.configure(bg=PAPER)
@@ -274,6 +295,8 @@ class Window:
         active = bool(v and v.active)
         pending = bool(v and v.pending)
         locked = self.busy or self.closing.is_set() or not v
+        self.help.config(text='Install PawnIO' if v and v.offer_setup else 'Sensor help',
+                         state='disabled' if locked else 'normal')
         self.spin.config(state='disabled' if locked or active else 'readonly')
         self.check.config(text='Restore' if pending else 'Check settings',
                           state='disabled' if locked or active else 'normal')
@@ -294,16 +317,35 @@ class Window:
                             if view.temp is not None and view.history else '')
         self.draw()
         self.buttons()
+        if view.offer_setup and not self.prompted and not self.busy and not self.closing.is_set():
+            self.offer_setup()
 
     def send(self, action, value=None):
         if self.busy or self.closing.is_set():
             return
         self.busy = True
-        self.detail.config(text='Working…', fg=MUTED)
+        self.detail.config(text='Waiting for PawnIO setup. Finish or cancel in the installer…'
+                           if action == 'install' else 'Working…', fg=MUTED)
         self.buttons()
         self.commands.put((action,value))
 
+    def offer_setup(self):
+        self.prompted = True
+        if messagebox.askyesno(
+                'Install PawnIO?',
+                'No CPU temperature is available and PawnIO was not detected. '
+                'Open the included PawnIO 2.2.0 installer on this computer?\n\n'
+                'This optional system driver provides hardware access and requires '
+                'administrator approval. Use the signed edition and keep the default '
+                'security settings. The driver stays installed after this app closes.\n\n'
+                'Choose No to skip setup. Cooling will stay off.',
+                default=messagebox.NO, parent=self.root):
+            self.send('install')
+
     def sensor_help(self):
+        if self.view and self.view.offer_setup:
+            self.offer_setup()
+            return
         if messagebox.askyesno(
             'Built-in CPU sensors',
             'The included LibreHardwareMonitorLib 0.9.6 reads Intel and AMD CPU temperatures. '
@@ -363,6 +405,8 @@ def main():
         if '--smoke-test' in sys.argv:
             import pythoncom
             import win32com.client
+            from win32com.shell import shell, shellcon
+            pawnio.verified(pawnio.INSTALLER)
             sensor = DirectReader(timeout=15)
             try:
                 if sensor.request('probe') != 'READY':

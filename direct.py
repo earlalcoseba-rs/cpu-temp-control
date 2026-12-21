@@ -22,6 +22,8 @@ ERRORS = {
     'DRIVER': 'CPU sensor unavailable. PawnIO was not detected. See Sensor help for driver setup.',
     'ACCESS': 'No CPU reading. Check sensor permissions and PawnIO in Sensor help.',
     'UNAVAILABLE': 'No supported CPU package or die reading. Check hardware and driver support.',
+    'UNSUPPORTED': 'No recognized Intel or AMD processor. Automatic cooling is unavailable.',
+    'ERROR': 'CPU reader failed. Check device support and permissions.',
     'INVALID': 'The CPU reported an invalid temperature. Cooling control is unavailable.',
 }
 
@@ -41,6 +43,7 @@ class DirectReader:
         self.process = None
         self.timeout = timeout
         self.failure = None
+        self.driver_missing = False
 
     def _open(self):
         path = executable()
@@ -77,6 +80,7 @@ class DirectReader:
         # Do not repeatedly spawn failed readers or replay old readings.
         if self.failure:
             raise Unavailable(self.failure)
+        response = None
         try:
             response = self.request('read')
             if response in ERRORS:
@@ -91,11 +95,13 @@ class DirectReader:
         except Unavailable as exc:
             self.close()
             self.failure = str(exc)
+            self.driver_missing = response == 'DRIVER'
             raise
 
     def close(self):
         proc, self.process = self.process, None
         self.failure = None
+        self.driver_missing = False
         if proc is None:
             return
         try:
