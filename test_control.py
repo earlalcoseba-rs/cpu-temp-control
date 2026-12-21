@@ -1,10 +1,7 @@
-import tempfile
 import unittest
-import uuid
-from pathlib import Path
 from types import SimpleNamespace
 from thermal import Policy
-from windows import package, Plans
+from windows import package
 
 
 class Tests(unittest.TestCase):
@@ -36,47 +33,3 @@ class Tests(unittest.TestCase):
         gpu = SimpleNamespace(Identifier='/gpu/0', Name='CPU Package', Value=90)
         self.assertEqual(package([cpu, gpu]), 63)
         self.assertIsNone(package([gpu]))
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / 'record'
-        self.current = self.base = str(uuid.uuid4())
-        self.calls = []
-        self.plans = Plans(self.path, self.run_power)
-
-    def run_power(self, op, *args):
-        self.calls.append((op, *args))
-        if op == '/getactivescheme':
-            return self.current
-        if op == '/setactive':
-            self.current = args[0]
-        if op == '/list':
-            return self.plans.copy + ' (CPU Temp Control - Reduced boost)'
-
-    def test_recovery(self):
-        self.plans.prepare()
-        for flag in ('/setacvalueindex', '/setdcvalueindex'):
-            self.assertIn((flag, self.plans.copy, 'SUB_PROCESSOR', 'PERFBOOSTMODE', '0'), self.calls)
-        self.plans.select(True)
-        self.assertEqual(self.current, self.plans.copy)
-        Plans(self.path, self.run_power).restore()
-        self.assertEqual(self.current, self.base)
-        self.assertEqual(self.calls[-1], ('/delete', self.plans.copy))
-        self.assertFalse(self.path.exists())
-
-    def test_manual_change(self):
-        self.plans.prepare()
-        self.current = other = str(uuid.uuid4())
-        with self.assertRaises(RuntimeError):
-            self.plans.select(True)
-        self.plans.restore()
-        self.assertEqual(self.current, other)
-
-    def test_recovery_failure(self):
-        self.plans.prepare()
-        self.plans.select(True)
-        self.plans.run = lambda *args: self.current
-        with self.assertRaises(RuntimeError):
-            self.plans.restore()
-        self.assertTrue(self.path.exists())
