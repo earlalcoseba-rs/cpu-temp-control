@@ -1,0 +1,48 @@
+name: Publish Windows beta
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions: {}
+jobs:
+  publish:
+    # Only publish this reviewed build, once, directly after the source commit.
+    if: github.repository == 'earlalcoseba-rs/cpu-temp-control' && github.event.before == '9d545cd3d90bb6bcd96e41602f568c32f330d5f8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: 9d545cd3d90bb6bcd96e41602f568c32f330d5f8
+      ASSET: CPU-Temp-Control-PawnIO-x64.zip
+      TAG: v0.1.0-beta.1
+    steps:
+      - name: Verify the existing Windows artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/50848723211" --jq '.head_sha + "/" + .conclusion')" = "$SOURCE/success"
+          gh api "repos/$GH_REPO/actions/artifacts/17459365084/zip" > "$ASSET"
+          echo "f314bc9ec6e059f8307f9832fc8333e6eaeff34bd637e86701ebab0a22d880f0  $ASSET" > "$ASSET.sha256"
+          sha256sum --check "$ASSET.sha256"
+          unzip -t "$ASSET"
+      - name: Publish the verified ZIP and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          **Windows x64 • First public beta**
+
+          Download **CPU-Temp-Control-PawnIO-x64.zip** under Assets. Extract the ZIP and open **CPU-Temp-Control.exe** on your physical laptop. No Python or separate LibreHardwareMonitor installation is needed. Requires .NET Framework 4.8 or later.
+
+          The app starts in monitoring mode. Leave Camomile running for your first check. Select **Check settings** to see possible conflicts before enabling cooling. Remote Desktop sessions cannot control the power plan.
+
+          The app is unsigned. It includes the unmodified, signed PawnIO 2.2.0 installer. If prompted, you can decline. Driver installation is system-wide and requires administrator approval. Keep the default security protections enabled.
+
+          The [Windows build](https://github.com/earlalcoseba-rs/cpu-temp-control/actions/runs/50848723211) passed 75 automated tests and a packaged startup check. Physical laptop cooling and live driver installation remain unverified. This beta cannot guarantee a temperature ceiling.
+          NOTES
+          gh release create "$TAG" "$ASSET" "$ASSET.sha256" --repo "$GH_REPO" \
+            --target "$SOURCE" --prerelease --title "CPU Temp Control v0.1.0-beta.1 for Windows x64" --notes-file notes.md
