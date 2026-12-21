@@ -1,14 +1,41 @@
 # CPU Temp Control
 
-Windows console prototype for everyday laptop use. Monitor first. No cloud, account, fan overrides, or voltage edits. Experimental, with no hardware validation yet. Keep the manufacturer's protections enabled. This cannot guarantee a temperature ceiling, prevent hardware failure or predict processor lifespan.
+Windows desktop and console prototype for everyday laptop use. Monitor first. No cloud, account, fan overrides, or voltage edits. Experimental, with no hardware validation yet. Keep the manufacturer's protections enabled. This cannot guarantee a temperature ceiling, prevent hardware failure or predict processor lifespan.
 
 ## First run on your Windows laptop
 
 Minimize Remote Desktop. Run LibreHardwareMonitor and this app on the **physical laptop** in a local Windows session. Compare the printed host name with the laptop's device name. You can then return to remote work and leave both running locally. Starting the app inside Remote Desktop monitors that host if it provides a supported local log. Remote or unverified sessions cannot activate or restore plans.
 
-1. Install Python 3.11 or later. Extract [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) into a writable folder on a local fixed drive. Avoid synced folders and network shares.
+1. Extract [LibreHardwareMonitor 0.9.6](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) into a writable folder on a local fixed drive. Avoid synced folders and network shares.
 2. In LibreHardwareMonitor, confirm you see a CPU package or die temperature. Select **Options → Logging Interval → 2 seconds**, then enable **Options → Log Sensors**. Keep it running. Wait for a LibreHardwareMonitorLog-*.csv file beside the executable.
-3. Open PowerShell in the CPU Temp Control folder. Adjust the example path below to the actual LibreHardwareMonitor folder.
+3. Open **CPU-Temp-Control.exe** on your laptop. Select **Choose folder** and point to the LibreHardwareMonitor folder. Leave Camomile running for the first test. The app starts in monitoring mode every time.
+4. Click **Check settings** for a read-only check. With Camomile active, a conflict message alongside current CPU readings is expected. Monitor for a few minutes and compare to the same package or die temperature in LibreHardwareMonitor.
+
+## Desktop controls
+
+The executable bundles Python, Tk and Windows dependencies. LibreHardwareMonitor runs separately. No Python installation, shell commands, extra web server or account are required to use the built app. The executable is unsigned.
+
+- **Average** and **Peak** cover samples since opening the app or changing sensor folders. The chart shows up to five minutes. Gaps in readings break the line.
+- **Enable cooling** runs fresh preflight checks even if a previous check passed. Set a target first. The initial 70 °C value is an example. Only request automatic mode after validating readings and exiting other controllers.
+- **Stop cooling** releases the app's temporary plan and returns to monitoring. Use it before changing folders or targets. A conflict suspends control. Resolve it, check again, then explicitly enable cooling to resume.
+- **Restore** appears when recovery is pending. Review Windows Power Options before confirming recovery. See the recovery section below.
+- Minimize to the taskbar or press Escape to keep monitoring. Close the window to exit and attempt cleanup. Leave it open while you work. There is no background service or startup task.
+
+Only the sensor directory is saved as a preference, in %LOCALAPPDATA%\CpuTempControl\folder.txt. The chart and statistics stay in memory. Do not run the console and desktop versions at the same time.
+
+## Build the desktop executable
+
+On 64-bit Windows with Python 3.12 including Tk, run the following from the repository folder in PowerShell. Close any running instance first. The script uses an isolated build environment, runs the tests, packages the app and checks that the window initializes in the packaged executable without touching the power plan.
+
+~~~powershell
+.\build.ps1
+~~~
+
+The output is dist\CPU-Temp-Control.exe and its SHA-256 checksum.
+
+## Optional console version
+
+Install Python 3.11 or later. Open PowerShell in the CPU Temp Control folder. Adjust the example path below to the actual LibreHardwareMonitor folder.
 
 ~~~powershell
 py -m venv .venv
@@ -48,7 +75,7 @@ The app looks for known Camomile, ThrottleStop, Intel XTU and Ryzen Master proce
 
 The controller compares both power plans against their recorded settings and checks the selected plan on each cycle. It revalidates after a detected sleep, a polling gap over 8 seconds or an AC/battery change, resetting the temperature timer. Polling can miss changes between samples. Duplicate log timestamps do not count as new samples. Missing, invalid, future-dated or stale readings (over 8 seconds old) suspend control. A sensor producing frozen values with new timestamps cannot be identified reliably.
 
-On suspension, the app attempts to release its own verified plan. An externally selected plan or edited temporary plan is preserved. A transition to a remote session blocks cleanup writes, so a reduced plan might remain active. Return to the laptop's local session for recovery. Alerts appear in the console only. One instance is allowed across Windows sessions.
+On suspension, the app attempts to release its own verified plan. An externally selected plan or edited temporary plan is preserved. A transition to a remote session blocks cleanup writes, so a reduced plan might remain active. Return to the laptop's local session for recovery. Status messages appear in the running window. One instance is allowed across Windows sessions.
 
 ## Recovery
 

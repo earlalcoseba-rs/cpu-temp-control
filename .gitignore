@@ -3,3 +3,8 @@ __pycache__/
 *.pyc
 
 LibreHardwareMonitorLog-*.csv
+
+.build-env/
+build/
+dist/
+*.spec
