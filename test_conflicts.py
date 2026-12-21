@@ -7,7 +7,24 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import Session, acquire_instance
-from windows import BOOST, TITLE, Conflict, Plans, snapshot
+from windows import BOOST, TITLE, Conflict, Plans as PowerPlans, snapshot
+
+
+class FakeSystem:
+    state = ("AC", 0)
+
+    def console(self):
+        pass
+
+    def power_state(self):
+        return self.state
+
+    def check_access(self, boost):
+        pass
+
+
+def Plans(path, run, scan):
+    return PowerPlans(path, run, scan, FakeSystem())
 
 
 class Windows:
@@ -90,7 +107,7 @@ class Conflicts(unittest.TestCase):
         for t in range(1, 65):
             self.assertIn('Monitoring only', self.session.sample(t, 90))
         self.assertEqual(len(self.messages), 1)
-        self.assertEqual(self.session.sample(65, 90, True), 'Original plan')
+        self.assertEqual(self.session.sample(65, 90, True), 'Active | Original plan')
         self.assertFalse(self.os.writes)
 
     def test_foreign_baseline(self):
@@ -259,7 +276,7 @@ class Conflicts(unittest.TestCase):
         self.session.sample(30, 90)
         self.os.running.clear()
         for t in range(35, 55, 5):
-            self.assertEqual(self.session.sample(t, 90, retry=t == 35), 'Original plan')
-        self.assertEqual(self.session.sample(55, 90), 'Boost disabled in plan')
+            self.assertEqual(self.session.sample(t, 90, retry=t == 35), 'Active | Original plan')
+        self.assertEqual(self.session.sample(55, 90), 'Active | Boost disabled in plan')
         self.session.close()
         self.assertEqual(list(self.os.schemes), [self.os.base])

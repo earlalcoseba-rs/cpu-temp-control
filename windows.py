@@ -6,23 +6,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
-
-def package(rows):
-    values = []
-    for row in rows:
-        if not row.Identifier.lower().startswith(('/intelcpu/', '/amdcpu/')):
-            continue
-        if row.Name.lower() not in ('cpu package', 'core (tctl/tdie)', 'cpu (tctl/tdie)', 'core (tdie)'):
-            continue
-        if row.Value is not None and 0 < float(row.Value) <= 125:
-            values.append(float(row.Value))
-    return max(values, default=None)
-
-
-def read():
-    import win32com.client
-    service = win32com.client.GetObject(r'winmgmts:\\.\root\LibreHardwareMonitor')
-    return package(service.ExecQuery("SELECT * FROM Sensor WHERE SensorType='Temperature'"))
+import system_checks
+from system_checks import Conflict, same_state
 
 
 def power(*args):
@@ -46,26 +31,42 @@ UTILITIES = {
 }
 
 
-class Conflict(RuntimeError):
-    """Suspend control until the user explicitly retries."""
+SERVICE_NAMES = {
+    'camomile': 'Camomile', 'camomileservice': 'Camomile',
+    'xtuservice': 'Intel XTU', 'intel(r) extreme tuning utility service': 'Intel XTU',
+    'amd ryzen master': 'Ryzen Master', 'ryzenmaster': 'Ryzen Master',
+}
+
+
+def utility_names(service):
+    filters = ' OR '.join(f"Name='{name}'" for name in UTILITIES)
+    for row in service.ExecQuery('SELECT Name FROM Win32_Process WHERE ' + filters):
+        yield row.Name
+    for row in service.ExecQuery("SELECT Name, DisplayName FROM Win32_Service WHERE State='Running'"):
+        for name in (row.Name, row.DisplayName):
+            if name and (name.casefold() in SERVICE_NAMES or 'camomile' in name.casefold()):
+                yield name
 
 
 def processes():
     import win32com.client
-    service = win32com.client.GetObject(r'winmgmts:\\.\root\cimv2')
-    filters = ' OR '.join(f"Name='{name}'" for name in UTILITIES)
-    return [row.Name for row in service.ExecQuery(
-        'SELECT Name FROM Win32_Process WHERE ' + filters)]
+    return utility_names(win32com.client.GetObject(r'winmgmts:\\.\root\cimv2'))
 
 
 def check_processes(scan):
     try:
-        found = {UTILITIES[name.casefold()] for name in scan()
-                 if name.casefold() in UTILITIES}
+        found = set()
+        for name in scan():
+            key = name.casefold()
+            label = UTILITIES.get(key) or SERVICE_NAMES.get(key)
+            if label or 'camomile' in key:
+                found.add(label or 'Camomile')
     except Exception as exc:
-        raise Conflict('Cannot check running CPU utilities.') from exc
+        raise Conflict('Cannot verify running processes and services.') from exc
     if found:
-        raise Conflict('Possible power manager running: ' + ', '.join(sorted(found)) + '.')
+        raise Conflict('Possible power manager running: ' + ', '.join(sorted(found)) +
+                       '. Disable its cooling mode, exit the utility and select your usual plan. '
+                       'Leave Windows and manufacturer protections enabled.')
 
 
 def scheme(output):
@@ -88,12 +89,20 @@ def snapshot(output, plan):
 
 
 class Plans:
-    def __init__(self, path, run=power, scan=processes):
+    def __init__(self, path, run=power, scan=processes, system=system_checks):
+        self.system = system
+        self.state = None
+        self.sensor_check = None
         self.path, self.run, self.scan = path, run, scan
         self.original = self.copy = self.expected = None
         self.baseline = self.saved = None
 
+    def _write(self, *args):
+        self.system.console()
+        self.run(*args)
+
     def prepare(self):
+        self.system.console()
         if self.path.exists():
             raise Conflict('Recovery pending. Review the active plan and use --restore.')
         check_processes(self.scan)
@@ -103,12 +112,23 @@ class Plans:
         if any(name.casefold() in header for name in (*UTILITIES.values(), TITLE)):
             raise Conflict('Select your normal Windows plan before enabling control.')
         baseline, boost = snapshot(output, original)
-        if boost == (0, 0):
-            raise Conflict('Boost already disabled on AC and battery.')
+        self._check_power(boost)
         self.original = self.expected = original
         self.baseline = baseline
 
-    def _verify(self):
+    def _check_power(self, boost):
+        state = self.system.power_state()
+        self.system.check_access(BOOST)
+        if not boost[0 if state[0] == 'AC' else 1]:
+            raise Conflict(f'Boost is already off on {state[0]} power.')
+        self.state = state
+
+    def revalidate(self):
+        # Never adopt an external plan change as our new baseline after resume.
+        self._verify(recheck=True)
+
+    def _verify(self, recheck=False):
+        self.system.console()
         check_processes(self.scan)
         current = self.run('/qh')
         if scheme(current) != self.expected:
@@ -116,8 +136,13 @@ class Plans:
         for plan, digest in ((self.original, self.baseline), (self.copy, self.saved)):
             if plan:
                 output = current if plan == self.expected else self.run('/qh', plan)
-                if snapshot(output, plan)[0] != digest:
+                actual, boost = snapshot(output, plan)
+                if actual != digest:
                     raise Conflict('Power plan settings changed outside this app.')
+                if plan == self.original and recheck:
+                    self._check_power(boost)
+        if not same_state(self.state, self.system.power_state()):
+            raise Conflict('Power source or sleep state changed during verification.')
 
     def _duplicate(self):
         # An incomplete setup never activates a plan. Keep its ID for manual review.
@@ -125,10 +150,10 @@ class Plans:
         with self.path.open('x') as file:
             file.write(f'{self.original}\n{copy}\n')
         self.copy = copy
-        self.run('/duplicatescheme', self.original, copy)
-        self.run('/changename', copy, TITLE)
+        self._write('/duplicatescheme', self.original, copy)
+        self._write('/changename', copy, TITLE)
         for mode in ('/setacvalueindex', '/setdcvalueindex'):
-            self.run(mode, copy, 'SUB_PROCESSOR', 'PERFBOOSTMODE', '0')
+            self._write(mode, copy, 'SUB_PROCESSOR', 'PERFBOOSTMODE', '0')
         output = self.run('/qh', copy)
         digest, boost = snapshot(output, copy)
         if TITLE not in output.splitlines()[0] or boost != (0, 0):
@@ -149,7 +174,9 @@ class Plans:
         if desired != self.expected:
             if scheme(self.run('/getactivescheme')) != self.expected:
                 raise Conflict('Active plan changed before switching.')
-            self.run('/setactive', desired)
+            if self.sensor_check:
+                self.sensor_check()  # Setup may have outlasted a live sensor reading.
+            self._write('/setactive', desired)
             self.expected = desired
             self._verify()
 
@@ -157,6 +184,7 @@ class Plans:
         """Only switch away from and delete a verified, unmodified temporary plan."""
         if not self.path.exists():
             return
+        self.system.console()
         lines = self.path.read_text().splitlines()
         if len(lines) not in (2, 3):
             raise Conflict('Invalid recovery record. Check Windows Power Options.')
@@ -183,12 +211,12 @@ class Plans:
                     raise Conflict('Temporary plan selected externally. Review before restoring.')
                 if original not in listing:
                     raise Conflict('Original plan missing. Select another plan manually.')
-                self.run('/setactive', original)
+                self._write('/setactive', original)
                 if scheme(self.run('/getactivescheme')) != original:
                     raise Conflict('Check your Windows power plan.')
             unchanged()
             if scheme(self.run('/getactivescheme')) == copy:
                 raise Conflict('Temporary plan is still active.')
-            self.run('/delete', copy)
+            self._write('/delete', copy)
         self.path.unlink()
         self.copy = self.saved = None
