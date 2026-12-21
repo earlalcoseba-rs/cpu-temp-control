@@ -17,10 +17,10 @@ class DesktopTests(unittest.TestCase):
         self.plans = Plans(self.home / 'record', self.os.run, self.os.scan)
         self.now = datetime.now()
         self.reader = Mock(return_value=(self.now, 57))
-        self.app = Controller(self.plans, self.home, self.reader)
+        self.app = Controller(self.plans, self.reader)
 
-    def test_folder_required(self):
-        app = Controller(self.plans)
+    def test_missing_driver(self):
+        app = Controller(self.plans, Mock(side_effect=Unavailable("No driver")))
         self.assertEqual(app.step().mode, 'Unavailable')
         self.assertIsNone(app.step().temp)
         self.assertEqual(degrees(None), '—')
@@ -65,15 +65,15 @@ class DesktopTests(unittest.TestCase):
         self.reader.return_value = (self.now+timedelta(seconds=3), 63)
         view = self.app.step()
         self.assertEqual((view.mean,view.peak,len(view.history)),(60,63,2))
-        view = self.app.step('folder',self.home)
-        self.assertEqual(view.mean, 63)
+        view = self.app.step('retry')
+        self.assertEqual(view.mean, 60)
         self.assertFalse(self.os.writes)
 
     def test_crash_recovery_requires_action(self):
         self.plans.prepare()
         self.plans.select(True)
         other = Plans(self.plans.path, self.os.run, self.os.scan)
-        app = Controller(other, self.home, self.reader)
+        app = Controller(other, self.reader)
         before = self.os.writes.copy()
         self.assertTrue(app.step().pending)
         self.assertFalse(app.step('start',70).active)

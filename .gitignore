@@ -8,3 +8,6 @@ LibreHardwareMonitorLog-*.csv
 build/
 dist/
 *.spec
+
+probe/bin/
+probe/obj/

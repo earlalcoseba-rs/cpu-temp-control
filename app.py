@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from thermal import Policy
 from sensors import latest, Unavailable
+from direct import DirectReader
 from system_checks import same_state
 from windows import Conflict, Plans
 
@@ -111,13 +112,16 @@ def preflight(plans, read, report=print):
     return passed
 
 
-def monitor(session, read, key, sleep=time.sleep):
+def monitor(session, read, key, sleep=time.sleep, reset=None):
     peak = count = total = 0
     previous = problem = None
-    print('Ctrl+C exits. Keep LibreHardwareMonitor logging every 2 seconds.')
+    print('Ctrl+C exits. Press R to retry an unavailable sensor.')
     try:
         while True:
             choice = key()
+            if choice == 'r' and problem and reset:
+                reset()
+                choice = ''  # A sensor retry alone must not enable automatic control.
             if choice == 'm' and session.paused:
                 session.paused = False
                 session.target = None
@@ -159,8 +163,8 @@ def console_key():
 
 def main():
     parser = argparse.ArgumentParser(description='CPU Temp Control (monitor only by default)')
-    parser.add_argument('--log-dir', type=Path, default=Path.cwd(),
-                        help='Folder containing LibreHardwareMonitorLog-*.csv (default: current folder)')
+    parser.add_argument('--log-dir', type=Path,
+                        help='Optional legacy CSV source instead of the bundled reader')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--target', type=int, choices=range(50, 91), metavar='50-90',
                       help='Request automatic control after preflight')
@@ -183,19 +187,19 @@ def main():
         print('Recovery check complete. Verify your active plan.')
         return
 
-    def read():
-        return latest(args.log_dir)
-
-    if args.check:
-        return 0 if preflight(plans, read) else 1
-    if not args.target and plans.path.exists():
-        print('Recovery pending. Review Windows Power Options and run locally with --restore.')
-    plans.sensor_check = read
-    session = Session(plans, args.target)
-    print('Monitoring only' if not args.target else f'Checking control for {args.target} °C target')
+    sensor = DirectReader()
+    read = sensor.read if args.log_dir is None else lambda: latest(args.log_dir)
     try:
-        monitor(session, read, console_key)
+        if args.check:
+            return 0 if preflight(plans, read) else 1
+        if not args.target and plans.path.exists():
+            print('Recovery pending. Review Windows Power Options and run locally with --restore.')
+        plans.sensor_check = read
+        session = Session(plans, args.target)
+        print('Monitoring only' if not args.target else f'Checking control for {args.target} °C target')
+        monitor(session, read, console_key, reset=sensor.close)
     finally:
+        sensor.close()
         handles.clear()
 
 

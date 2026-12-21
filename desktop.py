@@ -6,14 +6,16 @@ import socket
 import sys
 import threading
 import time
+import webbrowser
 import tkinter as tk
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from app import Session, acquire_instance, preflight
-from sensors import latest, Unavailable
+from direct import DirectReader
+from sensors import Unavailable
 from windows import Plans
 
 
@@ -27,13 +29,12 @@ class View:
     mean: float | None
     peak: float | None
     history: tuple
-    folder: Path | None
     checked: bool = False
 
 
 class Controller:
-    def __init__(self, plans, folder=None, reader=latest):
-        self.plans, self.folder, self.reader = plans, folder, reader
+    def __init__(self, plans, reader):
+        self.plans, self.reader = plans, reader
         self.plans.sensor_check = self.read
         self.session = Session(plans, None, self.notice)
         self.host_warning = ''
@@ -57,10 +58,7 @@ class Controller:
             'Run with --restore after review.', 'Review the plan before clicking Restore.')
 
     def read(self):
-        if not self.folder:
-            raise Unavailable('Choose the folder containing LibreHardwareMonitor.exe. '
-                              'Enable Options → Log Sensors at a 2-second interval.')
-        return self.reader(self.folder)
+        return self.reader()
 
     def stop(self):
         if self.session.target is not None:
@@ -69,12 +67,9 @@ class Controller:
         self.checked = False
 
     def step(self, action='poll', value=None):
-        if action in ('folder', 'stop', 'restore'):
+        if action in ('retry', 'stop', 'restore'):
             self.detail = ''
             self.stop()
-            if action == 'folder':
-                self.folder = value
-                self.reset()
             if action == 'restore':
                 try:
                     self.plans.system.console()
@@ -126,32 +121,24 @@ class Controller:
             detail = (self.detail if 'Recovery pending' in self.detail else
                       'Recovery pending. Review Windows Power Options before restoring. ' + self.detail)
         return View(mode, detail, active, pending, temp, self.total/self.count if self.count else None,
-                    self.peak, tuple(self.history), self.folder, self.checked)
+                    self.peak, tuple(self.history), self.checked)
 
 
 def worker(home, commands, replies, closing):
     controller = None
+    sensor = DirectReader()
     initialized = False
     try:
         import pythoncom
         pythoncom.CoInitialize()
         initialized = True
-        config = home / 'folder.txt'
-        folder = None
-        if config.exists():
-            folder = Path(config.read_text(encoding='utf-8'))
-        else:
-            beside = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).parent
-            if next(beside.glob('LibreHardwareMonitorLog-*.csv'), None):
-                folder = beside
-        plans = Plans(home.parent / 'CpuTempControl.recovery')
-        controller = Controller(plans, folder)
+        plans = Plans(home / 'CpuTempControl.recovery')
+        controller = Controller(plans, sensor.read)
         command = ('poll', None)
         while not closing.is_set():
+            if command[0] == 'retry':
+                sensor.close()
             view = controller.step(*command)
-            if command[0] == 'folder':
-                home.mkdir(exist_ok=True)
-                config.write_text(str(view.folder), encoding='utf-8')
             replies.put((command[0], view))
             try:
                 command = commands.get(timeout=3)
@@ -165,6 +152,7 @@ def worker(home, commands, replies, closing):
             if controller.plans.path.exists():
                 replies.put(('recovery', 'A temporary plan may remain. Review Windows Power Options '
                             'and use Restore on the local laptop.'))
+        sensor.close()
         if initialized:
             pythoncom.CoUninitialize()
         replies.put(('closed', None))
@@ -251,11 +239,10 @@ class Window:
         self.check = ttk.Button(buttons, text='Check settings', command=self.check_or_restore)
         self.check.pack(side='left', expand=True, fill='x', padx=(0, px(9)))
         source = row(8, 20)
-        self.browse = ttk.Button(source, text='Choose folder', command=self.choose)
-        self.browse.pack(side='right')
-        self.folder = label(source, 'LibreHardwareMonitor', 9, MUTED)
-        self.folder.pack(side='left', fill='x', expand=True)
-        label(row(9, 9), f'Host   ·   {socket.gethostname()}', 9, MUTED).pack(anchor='w', pady=(0, px(15)))
+        self.help = ttk.Button(source, text='Sensor help', command=self.sensor_help)
+        self.help.pack(side='right')
+        label(source, f'Host   ·   {socket.gethostname()}', 9, MUTED).pack(side='left')
+        tk.Frame(row(9, 12), height=1, bg=PAPER).pack()
         self.buttons()
         root.after(100, self.receive)
 
@@ -288,11 +275,11 @@ class Window:
         pending = bool(v and v.pending)
         locked = self.busy or self.closing.is_set() or not v
         self.spin.config(state='disabled' if locked or active else 'readonly')
-        self.browse.config(state='disabled' if locked or active else 'normal')
         self.check.config(text='Restore' if pending else 'Check settings',
                           state='disabled' if locked or active else 'normal')
-        self.main.config(text='Stop cooling' if active else 'Enable cooling',
-                         state='disabled' if locked or pending or (not active and v.temp is None) else 'normal')
+        self.main.config(text='Stop cooling' if active else
+                         'Retry sensor' if v and v.temp is None else 'Enable cooling',
+                         state='disabled' if locked or pending else 'normal')
 
     def show(self, view):
         self.view = view
@@ -305,8 +292,6 @@ class Window:
         self.detail.config(text=view.detail, fg=AMBER if warn else MUTED)
         self.updated.config(text=time.strftime('%H:%M:%S', time.localtime(view.history[-1][0]))
                             if view.temp is not None and view.history else '')
-        path = str(view.folder) if view.folder else 'No sensor folder selected'
-        self.folder.config(text=path if len(path)<=33 else '…'+path[-32:])
         self.draw()
         self.buttons()
 
@@ -318,14 +303,22 @@ class Window:
         self.buttons()
         self.commands.put((action,value))
 
-    def choose(self):
-        folder = filedialog.askdirectory(parent=self.root, title='Choose the LibreHardwareMonitor log folder')
-        if folder:
-            self.send('folder', Path(folder))
+    def sensor_help(self):
+        if messagebox.askyesno(
+            'Built-in CPU sensors',
+            'The included LibreHardwareMonitorLib 0.9.6 reads Intel and AMD CPU temperatures. '
+            'You do not need the LibreHardwareMonitor app or sensor logs.\n\n'
+            'If readings are missing, check that your CPU is supported and the official signed '
+            'PawnIO driver is installed. Installation may require administrator approval. '
+            'Leave Windows security protections enabled. After setup, click Retry sensor.\n\n'
+            'Open the official PawnIO website in your browser?', parent=self.root):
+            webbrowser.open('https://pawnio.eu/')
 
     def toggle(self):
         if self.view.active:
             self.send('stop')
+        elif self.view.temp is None:
+            self.send('retry')
         else:
             self.send('start', int(self.target.get()))
 
@@ -370,16 +363,22 @@ def main():
         if '--smoke-test' in sys.argv:
             import pythoncom
             import win32com.client
+            sensor = DirectReader(timeout=15)
+            try:
+                if sensor.request('probe') != 'READY':
+                    raise RuntimeError('Embedded CPU reader self-test failed.')
+            finally:
+                sensor.close()
             root.update_idletasks()
             window.show(View('Monitoring only', 'UI test', False, False, 55, 54, 56,
-                             ((1,53),(4,55)), None))
+                             ((1,53),(4,55))))
             root.update()
             assert window.current.cget('text') == '55.0 °C'
             assert window.chart.find_all()
             assert str(window.main.cget('state')) == 'normal'
             root.destroy()
             return
-        home = Path(os.environ['LOCALAPPDATA']) / 'CpuTempControl'
+        home = Path(os.environ['LOCALAPPDATA'])
         thread = threading.Thread(target=worker, args=(home, commands, replies, closing))
         thread.start()
         root.deiconify()

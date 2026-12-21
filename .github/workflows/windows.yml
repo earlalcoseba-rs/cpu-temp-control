@@ -25,4 +25,5 @@ jobs:
           path: |
             dist/CPU-Temp-Control.exe
             dist/CPU-Temp-Control.exe.sha256
+            dist/THIRD-PARTY.md
           if-no-files-found: error
